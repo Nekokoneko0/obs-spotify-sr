@@ -22,6 +22,7 @@
 #include <QRandomGenerator>
 #include <QTimer>
 #include <QList>
+#include <QSslSocket>
 #include <cmath>
 
 OBS_DECLARE_MODULE()
@@ -514,61 +515,84 @@ public:
     }
 
     void exchangeCodeForToken(bool isTwitch, const QString &code, const QString &redirectUri) {
-        QUrl tokenUrl(isTwitch ? "https://id.twitch.tv/oauth2/token"
-                               : "https://accounts.spotify.com/api/token");
-        QNetworkRequest req(tokenUrl);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+    QUrl tokenUrl(isTwitch ? "https://id.twitch.tv/oauth2/token"
+                           : "https://accounts.spotify.com/api/token");
+    QNetworkRequest req(tokenUrl);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
 
-        QUrlQuery body;
-        body.addQueryItem("grant_type", "authorization_code");
-        body.addQueryItem("code", code);
-        body.addQueryItem("redirect_uri", redirectUri);
-        body.addQueryItem("client_id", isTwitch ? config["twitch_client_id"].toString()
-                                                : config["spotify_client_id"].toString());
-        body.addQueryItem("client_secret", isTwitch ? config["twitch_client_secret"].toString()
-                                                    : config["spotify_client_secret"].toString());
+    QUrlQuery body;
+    body.addQueryItem("grant_type", "authorization_code");
+    body.addQueryItem("code", code);
+    body.addQueryItem("redirect_uri", redirectUri);
+    body.addQueryItem("client_id", isTwitch ? config["twitch_client_id"].toString()
+                                            : config["spotify_client_id"].toString());
+    body.addQueryItem("client_secret", isTwitch ? config["twitch_client_secret"].toString()
+                                                : config["spotify_client_secret"].toString());
 
-        auto *reply = nam->post(req, body.toString(QUrl::FullyEncoded).toUtf8());
-        connect(reply, &QNetworkReply::finished, this, [this, reply, isTwitch]() {
-            reply->deleteLater();
-            auto obj = QJsonDocument::fromJson(reply->readAll()).object();
-            if (isTwitch) {
-                config["access_token"] = obj["access_token"].toString();
-                config["refresh_token"] = obj["refresh_token"].toString();
-                saveConfig();
-                ensureSpotifyAuth();
-            } else {
-                config["spotify_access_token"] = obj["access_token"].toString();
-                config["spotify_refresh_token"] = obj["refresh_token"].toString();
-                saveConfig();
-                fetchBroadcasterIdAndConnect();
-            }
-        });
-    }
+    auto *reply = nam->post(req, body.toString(QUrl::FullyEncoded).toUtf8());
+    connect(reply, &QNetworkReply::finished, this, [this, reply, isTwitch]() {
+        reply->deleteLater();
+        int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray raw = reply->readAll();
+        if (httpCode != 200) {
+            QString err = QString("Błąd tokenu %1 (HTTP %2): %3")
+                              .arg(isTwitch ? "Twitch" : "Spotify")
+                              .arg(httpCode)
+                              .arg(reply->errorString());
+            blog(LOG_WARNING, "[obs-spotify-sr] %s | %s", err.toUtf8().constData(), raw.constData());
+            if (dialog) dialog->setStatusText(err, true);
+            running = false;
+            return;
+        }
+        auto obj = QJsonDocument::fromJson(raw).object();
+        if (isTwitch) {
+            config["access_token"] = obj["access_token"].toString();
+            config["refresh_token"] = obj["refresh_token"].toString();
+            saveConfig();
+            ensureSpotifyAuth();
+        } else {
+            config["spotify_access_token"] = obj["access_token"].toString();
+            config["spotify_refresh_token"] = obj["refresh_token"].toString();
+            saveConfig();
+            fetchBroadcasterIdAndConnect();
+        }
+    });
+}
 
-    // --- TWITCH EVENTSUB WEBSOCKET ---
-    void fetchBroadcasterIdAndConnect() {
-        QUrl url("https://api.twitch.tv/helix/users");
-        QUrlQuery q;
-        q.addQueryItem("login", config["twitch_channel"].toString().toLower());
-        url.setQuery(q);
+void fetchBroadcasterIdAndConnect() {
+    QUrl url("https://api.twitch.tv/helix/users");
+    QUrlQuery q;
+    q.addQueryItem("login", config["twitch_channel"].toString().toLower());
+    url.setQuery(q);
 
-        QNetworkRequest req(url);
-        req.setRawHeader("Client-ID", config["twitch_client_id"].toString().toUtf8());
-        req.setRawHeader("Authorization", ("Bearer " + config["access_token"].toString()).toUtf8());
+    QNetworkRequest req(url);
+    req.setRawHeader("Client-ID", config["twitch_client_id"].toString().toUtf8());
+    req.setRawHeader("Authorization", ("Bearer " + config["access_token"].toString()).toUtf8());
 
-        auto *reply = nam->get(req);
-        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-            reply->deleteLater();
-            auto data = QJsonDocument::fromJson(reply->readAll()).object()["data"].toArray();
-            if (data.isEmpty()) {
-                if (dialog) dialog->setStatusText("Nie znaleziono kanału Twitch!", true);
-                return;
-            }
-            broadcasterId = data[0].toObject()["id"].toString();
-            twitchWs->open(QUrl("wss://eventsub.wss.twitch.tv/ws"));
-        });
-    }
+    auto *reply = nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray raw = reply->readAll();
+        if (httpCode != 200) {
+            QString err = QString("Błąd Twitch API (HTTP %1): %2")
+                              .arg(httpCode)
+                              .arg(reply->errorString());
+            blog(LOG_WARNING, "[obs-spotify-sr] %s | %s", err.toUtf8().constData(), raw.constData());
+            if (dialog) dialog->setStatusText(err, true);
+            running = false;
+            return;
+        }
+        auto data = QJsonDocument::fromJson(raw).object()["data"].toArray();
+        if (data.isEmpty()) {
+            if (dialog) dialog->setStatusText("Kanał '" + config["twitch_channel"].toString() + "' nie istnieje!", true);
+            running = false;
+            return;
+        }
+        broadcasterId = data[0].toObject()["id"].toString();
+        twitchWs->open(QUrl("wss://eventsub.wss.twitch.tv/ws"));
+    });
+}
 
     void onTwitchWsMessage(const QString &msg) {
         auto root = QJsonDocument::fromJson(msg.toUtf8()).object();
@@ -790,6 +814,7 @@ public:
 static SpotifySRCore *g_core = nullptr;
 
 bool obs_module_load(void) {
+    QSslSocket::setActiveBackend(QStringLiteral("schannel"));
     g_core = new SpotifySRCore();
     g_core->loadConfig();
 
