@@ -1,59 +1,33 @@
-# OBS Plugin Template
+# OBS Plugin Spotify song request
 
-## Introduction
-
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
-
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
-
-## Supported Build Environments
-
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
 
 ## Quick Start
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+To get started copy obs-spotify-sr.dll to \obs-studio\obs-plugins\64bit
 
-## Documentation
+When you open plugin settings you will see settings to fill up.
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+Please fill your twitch channel name and proceed with rest:
+- On site https://twitchinsights.net/checkuser when you type your twitch channel name you will get ID konta bota
+- You will need to create app in https://dev.twitch.tv/console/apps/
+- There you will get twitch Client ID and Client Secret (please add redirect URL on twitch page to refresh tokens)
 
-Suggested reading to get up and running:
+Next on Spotify page you must fill new boxes:
+- Go to site https://developer.spotify.com/dashboard/ and crate new app
+- There fill Redirect URL that's visible on Spotiffy settings in plugin
+- Next you will get Client ID and Client Secret so copy that and paste in plugin
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
+When everything is filled up click zapisz and uruchom bota (if you need to start plugin with obs check "uruchamiaj bota automatycznie...)
+If the status is green and you can see "Status: Aktywny i połączony z czatem" everything is working <3
 
-## GitHub Actions & CI
+## commends
 
-Default GitHub Actions workflows are available for the following repository actions:
+Chatters can only use commend sr and queue, but moderators and you have acces to the rest commends:
 
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
-
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
-
-### Retrieving build artifacts
-
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
-
-### Building a Release
-
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
-
-## Signing and Notarizing on macOS
-
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+* `!sr <link>`: To add song from Spotify to queue.
+* `!queue`: Bot will write full queue and time to end.
+* `!skip`: To Skip song.
+* `!pause`: To pause queue.
+* `!play`: To reasume queue after pause.
+* `!prev`: To go back with recent song.
+* `!stop`: To clear all of the songs from queue.
