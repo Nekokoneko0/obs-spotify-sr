@@ -20,7 +20,6 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
     Qt6::Widgets
     Qt6::Core
     Qt6::Network
-    Qt6::WebSockets
 )
 
 if(ENABLE_FRONTEND_API)
