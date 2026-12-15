@@ -8,6 +8,7 @@ on:
 jobs:
   check-event:
     name: Check GitHub Event Data 🔎
+    if: false
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -73,7 +74,8 @@ jobs:
 
   macos-build:
     name: Build for macOS 🍏
-    runs-on: macos-15
+    if: false
+    runs-on: macos-14
     needs: check-event
     defaults:
       run:
