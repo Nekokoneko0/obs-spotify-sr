@@ -4,7 +4,7 @@
 ## Quick Start
 
 To get started copy obs-spotify-sr.dll to \obs-studio\obs-plugins\64bit
- (Download link if you can't find it: https://github.com/Nekokoneko0/obs-spotify-sr/releases/download/obs-plugin/obs-spotify-sr.dll)
+ (Download link if you can't find it: https://github.com/Nekokoneko0/obs-spotify-sr/releases/download/obs-plugin/obs-spotify-sr.dll
 
 When you open plugin settings you will see settings to fill up.
 
