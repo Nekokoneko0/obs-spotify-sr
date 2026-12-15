@@ -36,10 +36,10 @@
             "bundleId": "com.example.plugintemplate-for-obs"
         }
     },
-    "name": "plugintemplate-for-obs",
-    "displayName": "Plugin Template for OBS",
+    "name": "obs-spotify-sr",
+    "displayName": "Spotify song request Plugin for OBS",
     "version": "1.0.0",
-    "author": "Your Name Here",
-    "website": "https://example.com",
+    "author": "Nekokoneko0",
+    "website": "https://www.twitch.tv/nekokoneko0",
     "email": "me@example.com"
 }
