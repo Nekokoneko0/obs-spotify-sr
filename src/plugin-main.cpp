@@ -16,16 +16,159 @@
 #include <QUrlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QWebSocket>
+#include <QSslSocket>
 #include <QDesktopServices>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QTimer>
 #include <QList>
-#include <QPair>
 #include <cmath>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-spotify-sr", "pl-PL")
+
+// ==========================================
+// LEKKI KLIENT WEBSOCKET (RFC 6455) NA QSSLSOCKET
+// ==========================================
+class SimpleTwitchWs : public QObject {
+    Q_OBJECT
+public:
+    explicit SimpleTwitchWs(QObject *parent = nullptr) : QObject(parent) {
+        socket = new QSslSocket(this);
+        connect(socket, &QSslSocket::encrypted, this, &SimpleTwitchWs::onEncrypted);
+        connect(socket, &QSslSocket::readyRead, this, &SimpleTwitchWs::onReadyRead);
+        connect(socket, &QSslSocket::disconnected, this, [this]() {
+            handshakeDone = false;
+            buffer.clear();
+            emit disconnected();
+        });
+    }
+
+    void open(const QUrl &url) {
+        targetUrl = url;
+        handshakeDone = false;
+        buffer.clear();
+        socket->abort();
+        socket->connectToHostEncrypted(url.host(), url.port(443));
+    }
+
+    void close() {
+        handshakeDone = false;
+        if (socket->state() != QAbstractSocket::UnconnectedState) {
+            socket->disconnectFromHost();
+        }
+    }
+
+    bool isValid() const {
+        return handshakeDone && socket->state() == QAbstractSocket::ConnectedState;
+    }
+
+signals:
+    void textMessageReceived(const QString &msg);
+    void disconnected();
+
+private slots:
+    void onEncrypted() {
+        QByteArray nonce(16, 0);
+        for (int i = 0; i < 16; ++i)
+            nonce[i] = static_cast<char>(QRandomGenerator::global()->bounded(256));
+        QByteArray key = nonce.toBase64();
+
+        QString path = targetUrl.path().isEmpty() ? "/" : targetUrl.path();
+        if (targetUrl.hasQuery()) path += "?" + targetUrl.query();
+
+        QByteArray req;
+        req += "GET " + path.toUtf8() + " HTTP/1.1\r\n";
+        req += "Host: " + targetUrl.host().toUtf8() + "\r\n";
+        req += "Upgrade: websocket\r\n";
+        req += "Connection: Upgrade\r\n";
+        req += "Sec-WebSocket-Key: " + key + "\r\n";
+        req += "Sec-WebSocket-Version: 13\r\n\r\n";
+        socket->write(req);
+    }
+
+    void onReadyRead() {
+        buffer.append(socket->readAll());
+        if (!handshakeDone) {
+            int idx = buffer.indexOf("\r\n\r\n");
+            if (idx == -1) return;
+            QByteArray header = buffer.left(idx);
+            buffer.remove(0, idx + 4);
+            if (header.contains("101")) {
+                handshakeDone = true;
+            } else {
+                socket->disconnectFromHost();
+                return;
+            }
+        }
+        parseFrames();
+    }
+
+private:
+    void sendControlFrame(quint8 opcode, const QByteArray &payload) {
+        QByteArray frame;
+        frame.append(static_cast<char>(0x80 | opcode));
+        quint8 len = static_cast<quint8>(payload.size());
+        frame.append(static_cast<char>(0x80 | len));
+        quint8 mask[4];
+        for (int i = 0; i < 4; ++i) {
+            mask[i] = static_cast<quint8>(QRandomGenerator::global()->bounded(256));
+            frame.append(static_cast<char>(mask[i]));
+        }
+        for (int i = 0; i < payload.size(); ++i) {
+            frame.append(static_cast<char>(static_cast<quint8>(payload[i]) ^ mask[i % 4]));
+        }
+        socket->write(frame);
+    }
+
+    void parseFrames() {
+        while (buffer.size() >= 2) {
+            quint8 b0 = static_cast<quint8>(buffer[0]);
+            quint8 b1 = static_cast<quint8>(buffer[1]);
+            quint8 opcode = b0 & 0x0F;
+            bool masked = (b1 & 0x80) != 0;
+            quint64 payloadLen = b1 & 0x7F;
+            int offset = 2;
+
+            if (payloadLen == 126) {
+                if (buffer.size() < 4) return;
+                payloadLen = (static_cast<quint8>(buffer[2]) << 8) | static_cast<quint8>(buffer[3]);
+                offset = 4;
+            } else if (payloadLen == 127) {
+                if (buffer.size() < 10) return;
+                payloadLen = 0;
+                for (int i = 0; i < 8; ++i)
+                    payloadLen = (payloadLen << 8) | static_cast<quint8>(buffer[2 + i]);
+                offset = 10;
+            }
+
+            if (masked) {
+                if (buffer.size() < offset + 4) return;
+                offset += 4;
+            }
+
+            if (static_cast<quint64>(buffer.size()) < static_cast<quint64>(offset) + payloadLen) return;
+
+            QByteArray payload = buffer.mid(offset, static_cast<int>(payloadLen));
+            buffer.remove(0, offset + static_cast<int>(payloadLen));
+
+            if (opcode == 0x1) { // Text frame
+                emit textMessageReceived(QString::fromUtf8(payload));
+            } else if (opcode == 0x9) { // Ping -> Pong
+                sendControlFrame(0xA, payload);
+            } else if (opcode == 0x8) { // Close
+                sendControlFrame(0x8, QByteArray());
+                socket->disconnectFromHost();
+                return;
+            }
+        }
+    }
+
+    QSslSocket *socket = nullptr;
+    QUrl targetUrl;
+    QByteArray buffer;
+    bool handshakeDone = false;
+};
 
 // ==========================================
 // IMPLEMENTACJA OKNA USTAWIEŃ QT6
@@ -37,7 +180,6 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     auto *mainLayout = new QVBoxLayout(this);
     auto *tabs = new QTabWidget(this);
 
-    // --- ZAKŁADKA TWITCH ---
     auto *twitchTab = new QWidget();
     auto *twitchForm = new QFormLayout(twitchTab);
     editChannel = new QLineEdit();
@@ -54,7 +196,6 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     twitchForm->addRow("Twitch Redirect URI:", editTwitchRedirect);
     tabs->addTab(twitchTab, "Konfiguracja Twitch");
 
-    // --- ZAKŁADKA SPOTIFY ---
     auto *spotifyTab = new QWidget();
     auto *spotifyForm = new QFormLayout(spotifyTab);
     editSpotifyClientId = new QLineEdit();
@@ -69,7 +210,6 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
 
     mainLayout->addWidget(tabs);
 
-    // --- PANEL STEROWANIA ---
     auto *ctrlGroup = new QGroupBox("Sterowanie i Status");
     auto *ctrlLayout = new QVBoxLayout(ctrlGroup);
 
@@ -155,7 +295,7 @@ public:
     QJsonObject config;
     SettingsDialog *dialog = nullptr;
     QNetworkAccessManager *nam = nullptr;
-    QWebSocket *twitchWs = nullptr;
+    SimpleTwitchWs *twitchWs = nullptr;
     QTcpServer *oauthServer = nullptr;
 
     QString broadcasterId;
@@ -165,10 +305,10 @@ public:
 
     explicit SpotifySRCore(QObject *parent = nullptr) : QObject(parent) {
         nam = new QNetworkAccessManager(this);
-        twitchWs = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+        twitchWs = new SimpleTwitchWs(this);
 
-        connect(twitchWs, &QWebSocket::textMessageReceived, this, &SpotifySRCore::onTwitchWsMessage);
-        connect(twitchWs, &QWebSocket::disconnected, this, [this]() {
+        connect(twitchWs, &SimpleTwitchWs::textMessageReceived, this, &SpotifySRCore::onTwitchWsMessage);
+        connect(twitchWs, &SimpleTwitchWs::disconnected, this, [this]() {
             if (running) {
                 QTimer::singleShot(3000, this, [this]() {
                     if (running) twitchWs->open(QUrl("wss://eventsub.wss.twitch.tv/ws"));
@@ -328,7 +468,7 @@ public:
         oauthServer = new QTcpServer(this);
         QUrl redirectUrl(isTwitch ? config["twitch_redirect_uri"].toString()
                                   : config["spotify_redirect_uri"].toString());
-        quint16 port = redirectUrl.port(isTwitch ? 3000 : 8888);
+        quint16 port = static_cast<quint16>(redirectUrl.port(isTwitch ? 3000 : 8888));
 
         if (!oauthServer->listen(QHostAddress::Any, port)) {
             if (dialog) dialog->setStatusText("Błąd otwarcia portu OAuth!", true);
@@ -599,8 +739,8 @@ public:
             auto queue = root["queue"].toArray();
 
             qint64 waitMs = curr["duration_ms"].toInteger(0);
-            int pos = queue.size();
-            for (int i = queue.size() - 1; i >= 0; --i) {
+            int pos = static_cast<int>(queue.size());
+            for (int i = static_cast<int>(queue.size()) - 1; i >= 0; --i) {
                 if (queue[i].toObject()["id"].toString() == trackId) {
                     pos = i + 1;
                     for (int j = 0; j < i; ++j)
@@ -608,7 +748,7 @@ public:
                     break;
                 }
             }
-            int mins = std::ceil(waitMs / 60000.0);
+            int mins = static_cast<int>(std::ceil(waitMs / 60000.0));
             sendChatMessage(QString("@%1 Dodano: %2 | Pozycja: #%3 | Zagra za: ok. %4 min")
                                 .arg(user, title).arg(pos).arg(mins));
         });
@@ -627,7 +767,7 @@ public:
     }
 
     void clearQueueAndStop(const QString &user) {
-        int count = std::min<int>(requestedTracks.size(), 25);
+        int count = std::min<int>(static_cast<int>(requestedTracks.size()), 25);
         requestedTracks.clear();
         refreshSpotifyToken([this, user, count](bool ok) {
             if (!ok) return;
